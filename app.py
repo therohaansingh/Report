@@ -30,18 +30,36 @@ BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(dotenv_path=BASE_DIR / ".env", override=True)
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
 
 OPENROUTER_API_KEY = (os.getenv("OPENROUTER_API_KEY") or "").strip()
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
-PRIMARY_MODEL = (os.getenv("OPENROUTER_MODEL") or "qwen/qwen2.5-vl-72b-instruct").strip()
-MODELS = [PRIMARY_MODEL]
+PRIMARY_MODEL = (os.getenv("OPENROUTER_MODEL") or "google/gemma-4-26b-a4b-it:free").strip()
+DEFAULT_FREE_FALLBACKS = [
+    "google/gemma-4-26b-a4b-it:free",
+    "google/gemma-4-31b-it:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "openrouter/free",
+]
+
+env_fallbacks = [
+    m.strip()
+    for m in (os.getenv("OPENROUTER_FALLBACK_MODELS") or "").split(",")
+    if m.strip()
+]
+MODELS: list[str] = []
+for m in [PRIMARY_MODEL, *(env_fallbacks or DEFAULT_FREE_FALLBACKS)]:
+    if m and m not in MODELS:
+        MODELS.append(m)
 
 DASHBOARD_RESET_PASSWORD = (os.getenv("DASHBOARD_RESET_PASSWORD") or "admin123").strip()
 INDIAN_KANOON_ENABLE_AUTO = (os.getenv("INDIAN_KANOON_ENABLE_AUTO") or "0").strip() == "1"
 
 SAVE_DEBUG_IMAGE = os.getenv("SAVE_DEBUG_IMAGE", "0").strip() == "1"
-ENABLE_MULTI_CROP = os.getenv("ENABLE_MULTI_CROP", "1").strip() == "1"
+ENABLE_MULTI_CROP = os.getenv("ENABLE_MULTI_CROP", "0").strip() == "1"
+ENABLE_BOX_LOCATE = os.getenv("ENABLE_BOX_LOCATE", "0").strip() == "1"
+ENABLE_AUTO_AUDIT = os.getenv("ENABLE_AUTO_AUDIT", "1").strip() == "1"
 
 DATA_DIR = BASE_DIR / "data"
 SCANS_DIR = DATA_DIR / "scans"
@@ -82,7 +100,7 @@ PLATE_BOX_PROMPT = (
 )
 
 
-def _encode_jpeg(bgr: np.ndarray, quality: int = 92) -> bytes:
+def _encode_jpeg(bgr: np.ndarray, quality: int = 85) -> bytes:
     ok, encoded = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
     if not ok:
         raise RuntimeError("Failed to encode JPEG")
@@ -99,7 +117,7 @@ def _enhance_bgr(bgr: np.ndarray, clip_limit: float = 1.6) -> np.ndarray:
     return cv2.addWeighted(enhanced, 1.25, blurred, -0.25, 0)
 
 
-def _decode_resized_bgr(image_bytes: bytes, max_width: int = 1600) -> np.ndarray:
+def _decode_resized_bgr(image_bytes: bytes, max_width: int = 1280) -> np.ndarray:
     pil_img = Image.open(BytesIO(image_bytes))
     pil_img = ImageOps.exif_transpose(pil_img).convert("RGB")
     w, h = pil_img.size
@@ -206,20 +224,17 @@ def _find_text_line_plate_crop(bgr: np.ndarray) -> tuple[np.ndarray | None, str]
 
 def step1_build_views(full_bgr: np.ndarray) -> tuple[list[tuple[str, bytes]], str, bool]:
     candidates: list[tuple[str, bytes]] = [
-        ("full_raw", _encode_jpeg(full_bgr, 92)),
-        ("full_enhanced", _encode_jpeg(_enhance_bgr(full_bgr, 1.3), 92)),
+        ("full_raw", _encode_jpeg(full_bgr, 85)),
     ]
 
     crop_method = "none"
     is_verified = False
     if ENABLE_MULTI_CROP:
+        candidates.append(("full_enhanced", _encode_jpeg(_enhance_bgr(full_bgr, 1.3), 85)))
         crop, crop_method = _find_text_line_plate_crop(full_bgr)
         if crop is not None and crop.size > 0:
-            crop_raw_bytes = _encode_jpeg(crop, 95)
-            crop_enh_bytes = _encode_jpeg(_enhance_bgr(crop, 1.7), 94)
             if crop_method == "glyph_band":
-                candidates.append(("crop_raw", crop_raw_bytes))
-                candidates.append(("crop_enhanced", crop_enh_bytes))
+                candidates.append(("crop_raw", _encode_jpeg(crop, 90)))
                 is_verified = True
 
     if SAVE_DEBUG_IMAGE:
@@ -250,55 +265,88 @@ def extract_text_from_response(data: dict) -> tuple[str, str]:
 
 def query_openrouter(
     model: str, image_bytes: bytes, prompt: str, referer: str
-) -> tuple[str | None, str | None, int]:
-    if not OPENROUTER_API_KEY:
-        return None, f"{model}: OPENROUTER_API_KEY is missing in .env", 500
+) -> tuple[str | None, str | None, int, str]:
+    api_key = (os.getenv("OPENROUTER_API_KEY") or OPENROUTER_API_KEY).strip()
+    if not api_key:
+        return None, "OPENROUTER_API_KEY is missing in environment", 500, model
+
+    candidate_models: list[str] = []
+    for m in [model, *MODELS]:
+        if m and m not in candidate_models:
+            candidate_models.append(m)
 
     data_url = f"data:image/jpeg;base64,{base64.b64encode(image_bytes).decode('utf-8')}"
     headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
         "HTTP-Referer": referer,
         "X-Title": "Number Plate AI Scanner",
     }
-    payload = {
-        "model": model,
-        "temperature": 0,
-        "max_tokens": 512,
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": data_url}},
-                ],
-            }
-        ],
-    }
 
-    last_err, last_status = "Provider returned error", 502
-    for attempt in range(2):
-        try:
-            resp = requests.post(OPENROUTER_URL, json=payload, headers=headers, timeout=60)
-            data = resp.json() if resp.text else {}
-        except Exception as exc:
-            return None, f"{model}: {exc}", 502
+    last_err, last_status, used_model = "Provider returned error", 502, candidate_models[0]
 
-        if resp.status_code < 400:
-            text, reason = extract_text_from_response(data)
-            if text:
-                return text, None, 200
-            return None, f"{model}: empty response (finish_reason={reason})", 502
+    for idx, current_model in enumerate(candidate_models):
+        used_model = current_model
+        payload: dict = {
+            "model": current_model,
+            "temperature": 0,
+            "max_tokens": 384,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                }
+            ],
+        }
+        fallbacks = [m for m in candidate_models[idx + 1 :] if m != current_model]
+        if fallbacks:
+            payload["models"] = fallbacks
 
-        err = data.get("error", {}) if isinstance(data, dict) else {}
-        msg = err.get("message") or resp.text[:300]
-        last_status = resp.status_code
-        last_err = f"{model}: {msg}"
-        if resp.status_code in (429, 502, 503, 504) and attempt == 0:
-            time.sleep(1.5)
-            continue
-        break
-    return None, last_err, last_status
+        for attempt in range(2):
+            try:
+                resp = requests.post(
+                    OPENROUTER_URL,
+                    json=payload,
+                    headers=headers,
+                    timeout=(10, 45),
+                )
+                data = resp.json() if resp.text else {}
+            except requests.Timeout as exc:
+                last_status = 504
+                last_err = f"{current_model}: read timed out ({exc})"
+                break
+            except Exception as exc:
+                last_status = 502
+                last_err = f"{current_model}: {exc}"
+                break
+
+            if resp.status_code < 400:
+                text, reason = extract_text_from_response(data)
+                if text:
+                    return text, None, 200, (data.get("model") or current_model)
+                last_status = 502
+                last_err = f"{current_model}: empty response (finish_reason={reason})"
+                if attempt == 0:
+                    time.sleep(1.0)
+                    continue
+                break
+
+            err = data.get("error", {}) if isinstance(data, dict) else {}
+            msg = err.get("message") or resp.text[:300]
+            last_status = resp.status_code
+            last_err = f"{current_model}: {msg}"
+            if resp.status_code in (429, 502, 503, 504) and attempt == 0:
+                time.sleep(1.5)
+                continue
+            break
+
+        if last_status in (401, 402, 403):
+            break
+
+    return None, last_err, last_status, used_model
 
 
 def _parse_box_coords(text: str) -> list[float] | None:
@@ -317,7 +365,7 @@ def locate_plate_box_with_ai(
     model: str, full_jpg_bytes: bytes, plate: str, referer: str
 ) -> list[float] | None:
     prompt = PLATE_BOX_PROMPT.format(plate=plate)
-    text, err, _ = query_openrouter(model, full_jpg_bytes, prompt, referer)
+    text, err, _, _ = query_openrouter(model, full_jpg_bytes, prompt, referer)
     if err or not text:
         return None
     coords = _parse_box_coords(text)
@@ -495,6 +543,11 @@ def _find_original_file_bytes(scan: dict) -> bytes | None:
     return None
 
 
+@app.route("/health")
+def health():
+    return jsonify({"status": "ok"}), 200
+
+
 @app.route("/")
 def index():
     return render_template("index.html")
@@ -588,7 +641,7 @@ def api_update_scan(scan_id: str):
 @app.route("/api/scans/<scan_id>/audit-media", methods=["POST"])
 def api_audit_scan_media(scan_id: str):
     if not OPENROUTER_API_KEY:
-        return jsonify({"error": "OPENROUTER_API_KEY is missing in .env"}), 500
+        return jsonify({"error": "OPENROUTER_API_KEY is missing in environment"}), 500
 
     safe_scan_id = re.sub(r"[^A-Za-z0-9_-]", "", scan_id)
     if not safe_scan_id:
@@ -612,7 +665,7 @@ def api_audit_scan_media(scan_id: str):
         return jsonify({"error": "Original image file not found on disk"}), 404
 
     model = scan_copy.get("model") or MODELS[0]
-    audit_raw, audit_err, audit_status = query_openrouter(
+    audit_raw, audit_err, audit_status, _ = query_openrouter(
         model, img_bytes, MEDIA_AUDIT_PROMPT, request.host_url
     )
     if audit_err or not audit_raw:
@@ -768,7 +821,7 @@ def serve_scan_file(scan_id: str, filename: str):
 @app.route("/analyze", methods=["POST"])
 def analyze():
     if not OPENROUTER_API_KEY:
-        return jsonify({"error": "OPENROUTER_API_KEY is missing in .env"}), 500
+        return jsonify({"error": "OPENROUTER_API_KEY is missing in environment"}), 500
 
     file = request.files.get("image")
     if not file or not file.filename:
@@ -789,23 +842,27 @@ def analyze():
     original_url = f"/data/scans/{scan_id}/{original_filename}"
 
     try:
-        full_bgr = _decode_resized_bgr(raw_bytes, max_width=1600)
+        full_bgr = _decode_resized_bgr(raw_bytes, max_width=1280)
         enhanced_views, crop_method, is_verified_crop = step1_build_views(full_bgr)
     except Exception as exc:
         return jsonify({"error": f"Image decode failed: {exc}"}), 400
 
     model = MODELS[0]
+    active_model = model
     alpha_raw_responses: list[str] = []
     last_error, last_status = "No readable text found", 502
 
     for label, img_bytes in enhanced_views:
-        text, err, status = query_openrouter(model, img_bytes, ALPHANUM_SCAN_PROMPT, request.host_url)
+        text, err, status, used_model = query_openrouter(
+            active_model, img_bytes, ALPHANUM_SCAN_PROMPT, request.host_url
+        )
+        active_model = used_model
         if err or not text:
-            print(f"[Step2-Alpha] view={label} err={err}")
+            print(f"[Step2-Alpha] view={label} model={used_model} err={err}")
             last_error, last_status = err or last_error, status
             continue
         alpha_raw_responses.append(text)
-        print(f"[Step2-Alpha] view={label} raw={text!r}")
+        print(f"[Step2-Alpha] view={label} model={used_model} raw={text!r}")
 
     detected_tokens = step2_extract_alphanumerics(alpha_raw_responses)
     if not detected_tokens:
@@ -813,7 +870,7 @@ def analyze():
             "scan_id": scan_id,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "filename": file.filename,
-            "model": model,
+            "model": active_model,
             "status": "error",
             "error": last_error,
             "crop_method": crop_method,
@@ -828,13 +885,16 @@ def analyze():
     plate_candidates: list[tuple[str, str, bool]] = []
 
     for label, img_bytes in enhanced_views:
-        text, err, _ = query_openrouter(model, img_bytes, plate_prompt, request.host_url)
+        text, err, _, used_model = query_openrouter(
+            active_model, img_bytes, plate_prompt, request.host_url
+        )
+        active_model = used_model
         if err or not text:
             continue
         norm, is_valid = normalize_indian_plate(text)
         if norm:
             plate_candidates.append((label, norm, is_valid))
-            print(f"[Step3-Plate] view={label} raw={text!r} norm={norm!r} valid_state={is_valid}")
+            print(f"[Step3-Plate] view={label} model={used_model} raw={text!r} norm={norm!r} valid_state={is_valid}")
 
     for tok in detected_tokens:
         norm, is_valid = normalize_indian_plate(tok)
@@ -847,10 +907,12 @@ def analyze():
     formatted = format_plate_output(winner)
     b8_matches = build_b8_variants(winner)
 
-    ai_box = locate_plate_box_with_ai(model, enhanced_views[0][1], formatted, request.host_url)
-    if ai_box:
-        crop_method = "ai_box_2d"
-        is_verified_crop = True
+    ai_box = None
+    if ENABLE_BOX_LOCATE:
+        ai_box = locate_plate_box_with_ai(active_model, enhanced_views[0][1], formatted, request.host_url)
+        if ai_box:
+            crop_method = "ai_box_2d"
+            is_verified_crop = True
 
     other_candidates = [
         {"plate": format_plate_output(tok), "raw": tok, "source": lbl, "valid_state": ok}
@@ -868,12 +930,16 @@ def analyze():
 
     media_audit = None
     applicable_sections: list[str] = []
-    audit_raw, audit_err, _ = query_openrouter(model, raw_bytes, MEDIA_AUDIT_PROMPT, request.host_url)
-    if not audit_err and audit_raw:
-        media_audit = parse_media_audit(audit_raw)
-        if not media_audit.get("plate_candidate") and formatted:
-            media_audit["plate_candidate"] = formatted
-        applicable_sections = map_applicable_sections(media_audit.get("suspected_offenses"))
+    if ENABLE_AUTO_AUDIT:
+        audit_raw, audit_err, _, used_model = query_openrouter(
+            active_model, enhanced_views[0][1], MEDIA_AUDIT_PROMPT, request.host_url
+        )
+        active_model = used_model
+        if not audit_err and audit_raw:
+            media_audit = parse_media_audit(audit_raw)
+            if not media_audit.get("plate_candidate") and formatted:
+                media_audit["plate_candidate"] = formatted
+            applicable_sections = map_applicable_sections(media_audit.get("suspected_offenses"))
 
     other_plates: list[str] = []
     seen_plates = {formatted, winner}
@@ -915,7 +981,7 @@ def analyze():
         "scan_id": scan_id,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "filename": file.filename,
-        "model": model,
+        "model": active_model,
         "status": "ok",
         "result": formatted,
         "raw_result": winner,
@@ -942,8 +1008,8 @@ def analyze():
     save_scan_to_data_json(record)
 
     print(
-        f"[Final] scan_id={scan_id} winner={formatted!r} other={other_plates} "
-        f"crop={crop_label} box={ai_box} b8_matches={[m['plate'] for m in b8_matches]}"
+        f"[Final] scan_id={scan_id} model={active_model} winner={formatted!r} "
+        f"other={other_plates} crop={crop_label} box={ai_box}"
     )
 
     return jsonify({
