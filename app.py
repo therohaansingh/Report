@@ -39,7 +39,6 @@ PRIMARY_MODEL = (os.getenv("OPENROUTER_MODEL") or "google/gemma-4-26b-a4b-it:fre
 DEFAULT_FREE_FALLBACKS = [
     "google/gemma-4-26b-a4b-it:free",
     "google/gemma-4-31b-it:free",
-    "nvidia/nemotron-3.5-super-vl:free",
     "openrouter/free",
 ]
 
@@ -59,7 +58,12 @@ INDIAN_KANOON_ENABLE_AUTO = (os.getenv("INDIAN_KANOON_ENABLE_AUTO") or "0").stri
 SAVE_DEBUG_IMAGE = os.getenv("SAVE_DEBUG_IMAGE", "0").strip() == "1"
 ENABLE_MULTI_CROP = os.getenv("ENABLE_MULTI_CROP", "0").strip() == "1"
 ENABLE_BOX_LOCATE = os.getenv("ENABLE_BOX_LOCATE", "0").strip() == "1"
-ENABLE_AUTO_AUDIT = os.getenv("ENABLE_AUTO_AUDIT", "1").strip() == "1"
+ENABLE_AUTO_AUDIT = os.getenv("ENABLE_AUTO_AUDIT", "0").strip() == "1"
+FAST_ANALYZE = os.getenv("FAST_ANALYZE", "1").strip() == "1"
+
+CONNECT_TIMEOUT = float(os.getenv("OPENROUTER_CONNECT_TIMEOUT", "5"))
+READ_TIMEOUT = float(os.getenv("OPENROUTER_READ_TIMEOUT", "22"))
+MAX_FALLBACK_MODELS = int(os.getenv("OPENROUTER_MAX_MODELS", "2"))
 
 DATA_DIR = BASE_DIR / "data"
 SCANS_DIR = DATA_DIR / "scans"
@@ -75,6 +79,14 @@ INDIAN_STATE_CODES = {
 
 INDIAN_PLATE_RE = re.compile(r"^([A-Z?]{2})([0-9?]{2})([A-Z?]{1,2})([0-9?]{4})$")
 
+FAST_OCR_PROMPT = (
+    "Read all visible Indian vehicle number plates in this image. "
+    "Return STRICT JSON only (no markdown fences) with keys:\n"
+    '{"primary_plate":"uppercase plate without spaces or empty string",'
+    '"other_plates":["other plates"],'
+    '"alphanumerics_found":["raw tokens"]}'
+)
+
 ALPHANUM_SCAN_PROMPT = (
     "List ALL visible letters and numbers in this image, grouped by text region "
     "(for example: TN09BJ40?4, GJ18DB4969). Use uppercase. "
@@ -85,12 +97,6 @@ ALPHANUM_SCAN_PROMPT = (
 PLATE_CHECK_PROMPT = (
     "Given the image and these detected alphanumeric strings: {detected}\n"
     "Identify the single MOST prominent/closest Indian vehicle registration plate. "
-    "Indian formats are XX00X0000 (1-letter series, e.g. AP28R8104) or "
-    "XX00XX0000 (2-letter series, e.g. MP07CF7595, GJ18DB4969). "
-    "Ignore secondary/background vehicles. "
-    "Apply positional disambiguation: state (2 letters), RTO (2 digits), "
-    "series (1-2 letters, B vs 8 in series is usually B), number (4 digits). "
-    "Map O->0 and I->1 in digit slots only. "
     "Return ONLY the plate characters with no spaces, using '?' for unreadable slots."
 )
 
@@ -100,7 +106,7 @@ PLATE_BOX_PROMPT = (
 )
 
 
-def _encode_jpeg(bgr: np.ndarray, quality: int = 85) -> bytes:
+def _encode_jpeg(bgr: np.ndarray, quality: int = 80) -> bytes:
     ok, encoded = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
     if not ok:
         raise RuntimeError("Failed to encode JPEG")
@@ -117,7 +123,7 @@ def _enhance_bgr(bgr: np.ndarray, clip_limit: float = 1.6) -> np.ndarray:
     return cv2.addWeighted(enhanced, 1.25, blurred, -0.25, 0)
 
 
-def _decode_resized_bgr(image_bytes: bytes, max_width: int = 1280) -> np.ndarray:
+def _decode_resized_bgr(image_bytes: bytes, max_width: int = 1024) -> np.ndarray:
     pil_img = Image.open(BytesIO(image_bytes))
     pil_img = ImageOps.exif_transpose(pil_img).convert("RGB")
     w, h = pil_img.size
@@ -224,18 +230,17 @@ def _find_text_line_plate_crop(bgr: np.ndarray) -> tuple[np.ndarray | None, str]
 
 def step1_build_views(full_bgr: np.ndarray) -> tuple[list[tuple[str, bytes]], str, bool]:
     candidates: list[tuple[str, bytes]] = [
-        ("full_raw", _encode_jpeg(full_bgr, 85)),
+        ("full_raw", _encode_jpeg(full_bgr, 80)),
     ]
 
     crop_method = "none"
     is_verified = False
     if ENABLE_MULTI_CROP:
-        candidates.append(("full_enhanced", _encode_jpeg(_enhance_bgr(full_bgr, 1.3), 85)))
+        candidates.append(("full_enhanced", _encode_jpeg(_enhance_bgr(full_bgr, 1.3), 80)))
         crop, crop_method = _find_text_line_plate_crop(full_bgr)
-        if crop is not None and crop.size > 0:
-            if crop_method == "glyph_band":
-                candidates.append(("crop_raw", _encode_jpeg(crop, 90)))
-                is_verified = True
+        if crop is not None and crop.size > 0 and crop_method == "glyph_band":
+            candidates.append(("crop_raw", _encode_jpeg(crop, 85)))
+            is_verified = True
 
     if SAVE_DEBUG_IMAGE:
         for label, blob in candidates:
@@ -274,6 +279,7 @@ def query_openrouter(
     for m in [model, *MODELS]:
         if m and m not in candidate_models:
             candidate_models.append(m)
+    candidate_models = candidate_models[: max(1, MAX_FALLBACK_MODELS)]
 
     data_url = f"data:image/jpeg;base64,{base64.b64encode(image_bytes).decode('utf-8')}"
     headers = {
@@ -290,7 +296,7 @@ def query_openrouter(
         payload: dict = {
             "model": current_model,
             "temperature": 0,
-            "max_tokens": 384,
+            "max_tokens": 256,
             "messages": [
                 {
                     "role": "user",
@@ -305,48 +311,58 @@ def query_openrouter(
         if fallbacks:
             payload["models"] = fallbacks
 
-        for attempt in range(2):
-            try:
-                resp = requests.post(
-                    OPENROUTER_URL,
-                    json=payload,
-                    headers=headers,
-                    timeout=(10, 45),
-                )
-                data = resp.json() if resp.text else {}
-            except requests.Timeout as exc:
-                last_status = 504
-                last_err = f"{current_model}: read timed out ({exc})"
-                break
-            except Exception as exc:
-                last_status = 502
-                last_err = f"{current_model}: {exc}"
-                break
+        try:
+            resp = requests.post(
+                OPENROUTER_URL,
+                json=payload,
+                headers=headers,
+                timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
+            )
+            data = resp.json() if resp.text else {}
+        except requests.Timeout as exc:
+            last_status = 504
+            last_err = f"{current_model}: read timed out ({exc})"
+            continue
+        except Exception as exc:
+            last_status = 502
+            last_err = f"{current_model}: {exc}"
+            continue
 
-            if resp.status_code < 400:
-                text, reason = extract_text_from_response(data)
-                if text:
-                    return text, None, 200, (data.get("model") or current_model)
-                last_status = 502
-                last_err = f"{current_model}: empty response (finish_reason={reason})"
-                if attempt == 0:
-                    time.sleep(1.0)
-                    continue
-                break
+        if resp.status_code < 400:
+            text, reason = extract_text_from_response(data)
+            if text:
+                return text, None, 200, (data.get("model") or current_model)
+            last_status = 502
+            last_err = f"{current_model}: empty response (finish_reason={reason})"
+            continue
 
-            err = data.get("error", {}) if isinstance(data, dict) else {}
-            msg = err.get("message") or resp.text[:300]
-            last_status = resp.status_code
-            last_err = f"{current_model}: {msg}"
-            if resp.status_code in (429, 502, 503, 504) and attempt == 0:
-                time.sleep(1.5)
-                continue
-            break
+        err = data.get("error", {}) if isinstance(data, dict) else {}
+        msg = err.get("message") or resp.text[:300]
+        last_status = resp.status_code
+        last_err = f"{current_model}: {msg}"
 
         if last_status in (401, 402, 403):
             break
 
     return None, last_err, last_status, used_model
+
+
+def _parse_fast_ocr_json(raw_text: str) -> dict:
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw_text or "").strip(), flags=re.IGNORECASE).strip()
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if match:
+            try:
+                parsed = json.loads(match.group(0))
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                pass
+    return {"primary_plate": "", "other_plates": [], "alphanumerics_found": []}
 
 
 def _parse_box_coords(text: str) -> list[float] | None:
@@ -827,6 +843,7 @@ def analyze():
     if not file or not file.filename:
         return jsonify({"error": "No image uploaded"}), 400
 
+    t0 = time.monotonic()
     raw_bytes = file.read()
     scan_id = f"{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
 
@@ -842,30 +859,82 @@ def analyze():
     original_url = f"/data/scans/{scan_id}/{original_filename}"
 
     try:
-        full_bgr = _decode_resized_bgr(raw_bytes, max_width=1280)
+        full_bgr = _decode_resized_bgr(raw_bytes, max_width=1024)
         enhanced_views, crop_method, is_verified_crop = step1_build_views(full_bgr)
     except Exception as exc:
         return jsonify({"error": f"Image decode failed: {exc}"}), 400
 
-    model = MODELS[0]
-    active_model = model
+    active_model = MODELS[0]
     alpha_raw_responses: list[str] = []
+    plate_candidates: list[tuple[str, str, bool]] = []
+    parsed_other_plates: list[str] = []
     last_error, last_status = "No readable text found", 502
 
-    for label, img_bytes in enhanced_views:
-        text, err, status, used_model = query_openrouter(
-            active_model, img_bytes, ALPHANUM_SCAN_PROMPT, request.host_url
+    if FAST_ANALYZE:
+        label, img_bytes = enhanced_views[0]
+        raw_json, err, status, used_model = query_openrouter(
+            active_model, img_bytes, FAST_OCR_PROMPT, request.host_url
         )
         active_model = used_model
-        if err or not text:
-            print(f"[Step2-Alpha] view={label} model={used_model} err={err}")
+        if err or not raw_json:
             last_error, last_status = err or last_error, status
-            continue
-        alpha_raw_responses.append(text)
-        print(f"[Step2-Alpha] view={label} model={used_model} raw={text!r}")
+        else:
+            alpha_raw_responses.append(raw_json)
+            parsed = _parse_fast_ocr_json(raw_json)
+            primary_raw = str(parsed.get("primary_plate") or "").strip()
+            if primary_raw:
+                norm, valid = normalize_indian_plate(primary_raw)
+                if norm:
+                    plate_candidates.append((label, norm, valid))
+            for tok in (parsed.get("alphanumerics_found") or []):
+                norm, valid = normalize_indian_plate(str(tok))
+                if norm:
+                    plate_candidates.append((label, norm, valid))
+            for p in (parsed.get("other_plates") or []):
+                fmt = format_plate_output(str(p))
+                if fmt:
+                    parsed_other_plates.append(fmt)
+    else:
+        for label, img_bytes in enhanced_views:
+            text, err, status, used_model = query_openrouter(
+                active_model, img_bytes, ALPHANUM_SCAN_PROMPT, request.host_url
+            )
+            active_model = used_model
+            if err or not text:
+                last_error, last_status = err or last_error, status
+                continue
+            alpha_raw_responses.append(text)
+
+        detected_tokens = step2_extract_alphanumerics(alpha_raw_responses)
+        if not detected_tokens:
+            save_scan_to_data_json({
+                "scan_id": scan_id,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "filename": file.filename,
+                "model": active_model,
+                "status": "error",
+                "error": last_error,
+                "crop_method": crop_method,
+                "crop_verified": is_verified_crop,
+                "image_url": original_url,
+                "files": saved_files,
+            })
+            return jsonify({"error": last_error}), last_status
+
+        plate_prompt = PLATE_CHECK_PROMPT.format(detected=", ".join(detected_tokens))
+        for label, img_bytes in enhanced_views:
+            text, err, _, used_model = query_openrouter(
+                active_model, img_bytes, plate_prompt, request.host_url
+            )
+            active_model = used_model
+            if err or not text:
+                continue
+            norm, is_valid = normalize_indian_plate(text)
+            if norm:
+                plate_candidates.append((label, norm, is_valid))
 
     detected_tokens = step2_extract_alphanumerics(alpha_raw_responses)
-    if not detected_tokens:
+    if not plate_candidates and not detected_tokens:
         save_scan_to_data_json({
             "scan_id": scan_id,
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -880,35 +949,14 @@ def analyze():
         })
         return jsonify({"error": last_error}), last_status
 
-    detected_str = ", ".join(detected_tokens)
-    plate_prompt = PLATE_CHECK_PROMPT.format(detected=detected_str)
-    plate_candidates: list[tuple[str, str, bool]] = []
-
-    for label, img_bytes in enhanced_views:
-        text, err, _, used_model = query_openrouter(
-            active_model, img_bytes, plate_prompt, request.host_url
-        )
-        active_model = used_model
-        if err or not text:
-            continue
-        norm, is_valid = normalize_indian_plate(text)
-        if norm:
-            plate_candidates.append((label, norm, is_valid))
-            print(f"[Step3-Plate] view={label} model={used_model} raw={text!r} norm={norm!r} valid_state={is_valid}")
-
-    for tok in detected_tokens:
-        norm, is_valid = normalize_indian_plate(tok)
-        if is_valid:
-            plate_candidates.append(("step2_alpha", norm, is_valid))
-
-    winner_raw = pick_best_plate(plate_candidates) or detected_tokens[0]
+    winner_raw = pick_best_plate(plate_candidates) or (detected_tokens[0] if detected_tokens else "")
     winner, _ = normalize_indian_plate(winner_raw)
     winner = winner or winner_raw
     formatted = format_plate_output(winner)
     b8_matches = build_b8_variants(winner)
 
     ai_box = None
-    if ENABLE_BOX_LOCATE:
+    if ENABLE_BOX_LOCATE and formatted:
         ai_box = locate_plate_box_with_ai(active_model, enhanced_views[0][1], formatted, request.host_url)
         if ai_box:
             crop_method = "ai_box_2d"
@@ -947,17 +995,15 @@ def analyze():
         p = (m.get("plate") or "").strip()
         if p:
             seen_plates.add(p)
+    for p in parsed_other_plates:
+        if p and p not in seen_plates:
+            seen_plates.add(p)
+            other_plates.append(p)
     for item in other_candidates:
         p = (item.get("plate") or "").strip()
         if p and p not in seen_plates:
             seen_plates.add(p)
             other_plates.append(p)
-    if isinstance(media_audit, dict) and isinstance(media_audit.get("other_plates"), list):
-        for tok in media_audit["other_plates"]:
-            fmt = format_plate_output(str(tok))
-            if fmt and fmt not in seen_plates:
-                seen_plates.add(fmt)
-                other_plates.append(fmt)
 
     legal_check = None
     auto_legal = (request.form.get("auto_legal") or "0").strip() == "1" or INDIAN_KANOON_ENABLE_AUTO
@@ -977,12 +1023,14 @@ def analyze():
             except Exception as exc:
                 legal_check = {"query": query, "docs": [], "error": f"Kanoon lookup failed: {exc}"}
 
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
     record = {
         "scan_id": scan_id,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "filename": file.filename,
         "model": active_model,
         "status": "ok",
+        "elapsed_ms": elapsed_ms,
         "result": formatted,
         "raw_result": winner,
         "best_match": formatted,
@@ -999,6 +1047,7 @@ def analyze():
         "applicable_sections": applicable_sections,
         "legal_check": legal_check,
         "pipeline": {
+            "fast_analyze": FAST_ANALYZE,
             "enhanced_views": [lbl for lbl, _ in enhanced_views],
             "alphanumerics_raw": alpha_raw_responses,
             "alphanumerics_found": detected_tokens,
@@ -1008,12 +1057,13 @@ def analyze():
     save_scan_to_data_json(record)
 
     print(
-        f"[Final] scan_id={scan_id} model={active_model} winner={formatted!r} "
-        f"other={other_plates} crop={crop_label} box={ai_box}"
+        f"[Final] scan_id={scan_id} model={active_model} elapsed_ms={elapsed_ms} "
+        f"winner={formatted!r} other={other_plates}"
     )
 
     return jsonify({
         "scan_id": scan_id,
+        "elapsed_ms": elapsed_ms,
         "result": formatted,
         "raw_result": winner,
         "best_match": formatted,
