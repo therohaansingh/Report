@@ -97,6 +97,12 @@ ALPHANUM_SCAN_PROMPT = (
 PLATE_CHECK_PROMPT = (
     "Given the image and these detected alphanumeric strings: {detected}\n"
     "Identify the single MOST prominent/closest Indian vehicle registration plate. "
+    "Indian formats are XX00X0000 (1-letter series, e.g. AP28R8104) or "
+    "XX00XX0000 (2-letter series, e.g. MP07CF7595, GJ18DB4969). "
+    "Ignore secondary/background vehicles. "
+    "Apply positional disambiguation: state (2 letters), RTO (2 digits), "
+    "series (1-2 letters, B vs 8 in series is usually B), number (4 digits). "
+    "Map O->0 and I->1 in digit slots only. "
     "Return ONLY the plate characters with no spaces, using '?' for unreadable slots."
 )
 
