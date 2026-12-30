@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI Number Plate Scanner</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0b1120;
+      color: #f8fafc;
+      display: flex;
+      justify-content: center;
+      padding: 24px;
+      margin: 0;
+    }
+    .card {
+      background: #1e293b;
+      padding: 24px;
+      border-radius: 16px;
+      width: 100%;
+      max-width: 480px;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.45);
+      text-align: center;
+    }
+    h2 { margin: 0 0 6px; }
+    .subtitle { margin: 0 0 14px; color: #cbd5e1; font-size: 0.95rem; }
+    .btn-group {
+      display: flex;
+      gap: 12px;
+      justify-content: center;
+      margin: 14px 0;
+    }
+    button, .file-label {
+      background: #3b82f6;
+      color: #fff;
+      border: none;
+      padding: 12px 18px;
+      border-radius: 10px;
+      font-size: 15px;
+      cursor: pointer;
+      display: inline-block;
+    }
+    .file-label { background: #10b981; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    video, #preview {
+      width: 100%;
+      border-radius: 12px;
+      margin-top: 12px;
+      display: none;
+    }
+    #result {
+      margin-top: 16px;
+      text-align: center;
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: 1.5px;
+      background: #0f172a;
+      padding: 14px;
+      border-radius: 10px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      display: none;
+      line-height: 1.45;
+    }
+    #result.error {
+      color: #fca5a5;
+      font-size: 0.95rem;
+      font-weight: 500;
+      letter-spacing: 0;
+      text-align: left;
+    }
+    #matches {
+      display: none;
+      margin-top: 10px;
+      font-size: 0.88rem;
+      color: #cbd5e1;
+    }
+    .loading { color: #94a3b8; margin-top: 12px; display: none; }
+    #auditPanel {
+      display: none;
+      margin-top: 12px;
+      text-align: left;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 12px;
+      font-size: 0.88rem;
+      line-height: 1.45;
+    }
+    #auditPanel h3 { margin: 0 0 6px; font-size: 0.92rem; color: #e2e8f0; }
+    .audit-item { margin-top: 6px; padding-top: 6px; border-top: 1px solid #1e293b; }
+    .audit-meta { color: #94a3b8; font-size: 0.78rem; }
+    .audit-link { color: #93c5fd; text-decoration: none; }
+    .audit-link:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>AI Number Plate Scanner</h2>
+    <p class="subtitle">Capture or upload a vehicle photo</p>
+
+    <div class="btn-group">
+      <button id="openCamBtn">Open Camera</button>
+      <label class="file-label">
+        Upload Image
+        <input type="file" id="fileInput" accept="image/*" hidden>
+      </label>
+    </div>
+
+    <video id="video" autoplay playsinline></video>
+    <button id="captureBtn" style="display:none; width:100%; margin-top:10px; background:#ef4444;">
+      Capture Photo
+    </button>
+
+    <canvas id="canvas" style="display:none;"></canvas>
+    <img id="preview" alt="Preview">
+
+    <button id="analyzeBtn" style="display:none; width:100%; margin-top:12px;">
+      Read Number Plate
+    </button>
+
+    <div id="loading" class="loading">Scanning with AI &amp; OpenCV...</div>
+    <div id="result"></div>
+    <div id="matches"></div>
+    <div id="auditPanel"></div>
+  </div>
+
+  <script>
+    const openCamBtn = document.getElementById('openCamBtn');
+    const captureBtn = document.getElementById('captureBtn');
+    const fileInput = document.getElementById('fileInput');
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    const preview = document.getElementById('preview');
+    const analyzeBtn = document.getElementById('analyzeBtn');
+    const loading = document.getElementById('loading');
+    const resultDiv = document.getElementById('result');
+    const matchesDiv = document.getElementById('matches');
+    const auditPanel = document.getElementById('auditPanel');
+
+    let stream = null;
+    let selectedBlob = null;
+
+    function formatPlatePairs(rawText) {
+      const cleaned = (rawText || '').toUpperCase().replace(/[^A-Z0-9?]/g, '');
+      if (!cleaned) return '';
+      const pairs = cleaned.match(/.{1,2}/g) || [];
+      return pairs.join('-');
+    }
+
+    function stopCamera() {
+      if (stream) {
+        stream.getTracks().forEach(track => track.stop());
+        stream = null;
+      }
+      video.style.display = 'none';
+      captureBtn.style.display = 'none';
+    }
+
+    function resetOutput() {
+      resultDiv.textContent = '';
+      resultDiv.classList.remove('error');
+      resultDiv.style.display = 'none';
+      matchesDiv.innerHTML = '';
+      matchesDiv.style.display = 'none';
+      auditPanel.innerHTML = '';
+      auditPanel.style.display = 'none';
+    }
+
+    function esc(v) {
+      return String(v ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function renderAuditPanel(data) {
+      const audit = data.media_audit || {};
+      const offenses = Array.isArray(audit.suspected_offenses) ? audit.suspected_offenses : [];
+      const sections = Array.isArray(data.applicable_sections) ? data.applicable_sections : [];
+      const docs = Array.isArray(data.legal_check?.docs) ? data.legal_check.docs : [];
+
+      if (!audit.scene_summary && !offenses.length && !sections.length && !docs.length) {
+        auditPanel.style.display = 'none';
+        return;
+      }
+
+      const offenseHtml = offenses.map(o => {
+        const pct = typeof o.confidence === 'number'
+          ? ` (${Math.round(o.confidence <= 1 ? o.confidence * 100 : o.confidence)}%)`
+          : '';
+        return `<div class="audit-item"><strong>${esc(o.label || o.tag || 'Offense')}</strong>${esc(pct)}${o.evidence ? `<div class="audit-meta">${esc(o.evidence)}</div>` : ''}</div>`;
+      }).join('');
+
+      const sectionsHtml = sections.length
+        ? `<div class="audit-item"><div class="audit-meta">Sections / Provisions</div>${sections.map(s => `<div>• ${esc(s)}</div>`).join('')}</div>`
+        : '';
+
+      const docsHtml = docs.length
+        ? `<div class="audit-item"><div class="audit-meta">Indian Kanoon Precedents</div>${docs.slice(0, 3).map(d => d.url ? `<div><a class="audit-link" href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">${esc(d.title || d.tid)}</a></div>` : `<div>${esc(d.title || '')}</div>`).join('')}</div>`
+        : '';
+
+      const savedNote = data.scan_id
+        ? `<div class="audit-meta" style="margin-top:8px;">Saved scan: ${esc(data.scan_id)}</div>`
+        : '';
+
+      auditPanel.innerHTML = `
+        <h3>Suspected Activity (${esc((audit.severity || 'none').toUpperCase())})</h3>
+        <div>${esc(audit.scene_summary || 'No violation summary returned.')}</div>
+        ${offenseHtml}
+        ${sectionsHtml}
+        ${docsHtml}
+        ${savedNote}
+      `;
+      auditPanel.style.display = 'block';
+    }
+
+    openCamBtn.addEventListener('click', async () => {
+      try {
+        stopCamera();
+        resetOutput();
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+        video.srcObject = stream;
+        video.style.display = 'block';
+        captureBtn.style.display = 'block';
+        preview.style.display = 'none';
+        analyzeBtn.style.display = 'none';
+      } catch (err) {
+        alert("Camera access denied. Please grant permission or upload an image.");
+      }
+    });
+
+    captureBtn.addEventListener('click', () => {
+      const maxWidth = 1600;
+      const scale = Math.min(1, maxWidth / (video.videoWidth || maxWidth));
+      canvas.width = Math.round((video.videoWidth || 1280) * scale);
+      canvas.height = Math.round((video.videoHeight || 720) * scale);
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+
+      canvas.toBlob(blob => {
+        if (!blob) return;
+        selectedBlob = blob;
+        preview.src = URL.createObjectURL(blob);
+        preview.style.display = 'block';
+        analyzeBtn.style.display = 'block';
+        stopCamera();
+      }, 'image/jpeg', 0.9);
+    });
+
+    fileInput.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      stopCamera();
+      resetOutput();
+      selectedBlob = file;
+      preview.src = URL.createObjectURL(file);
+      preview.style.display = 'block';
+      analyzeBtn.style.display = 'block';
+    });
+
+    analyzeBtn.addEventListener('click', async () => {
+      if (!selectedBlob) return;
+      const formData = new FormData();
+      formData.append('image', selectedBlob, 'plate.jpg');
+      formData.append('auto_legal', '1');
+
+      analyzeBtn.disabled = true;
+      loading.style.display = 'block';
+      resetOutput();
+
+      try {
+        const res = await fetch('/analyze', { method: 'POST', body: formData });
+        const rawText = await res.text();
+
+        let data = {};
+        try {
+          data = JSON.parse(rawText);
+        } catch (_) {
+          data = { error: rawText.slice(0, 300) || `HTTP ${res.status}` };
+        }
+
+        const errMsg = typeof data.error === 'object'
+          ? JSON.stringify(data.error)
+          : data.error;
+
+        if (!res.ok || !data.result) {
+          resultDiv.classList.add('error');
+          resultDiv.textContent = `Error (${res.status}): ${errMsg || 'Empty response'}`;
+          resultDiv.style.display = 'block';
+        } else {
+          const primary = data.best_match || formatPlatePairs(data.result) || data.result;
+          resultDiv.textContent = primary;
+          resultDiv.style.display = 'block';
+
+          const altPlates = (data.best_matches || [])
+            .map(m => m.plate)
+            .filter(p => p && p !== primary);
+          const otherPlates = (data.other_plates || [])
+            .filter(p => p && p !== primary && !altPlates.includes(p));
+
+          if (altPlates.length || otherPlates.length) {
+            const parts = [];
+            if (altPlates.length) {
+              parts.push(`<div>Also matches: ${esc(altPlates.join(' • '))}</div>`);
+            }
+            if (otherPlates.length) {
+              parts.push(`<div style="margin-top:4px;color:#94a3b8;font-size:0.84rem;">Other plates detected: ${esc(otherPlates.join(' • '))}</div>`);
+            }
+            matchesDiv.innerHTML = parts.join('');
+            matchesDiv.style.display = 'block';
+          }
+          renderAuditPanel(data);
+        }
+      } catch (err) {
+        resultDiv.classList.add('error');
+        resultDiv.textContent = "Could not connect to server: " + err.message;
+        resultDiv.style.display = 'block';
+      } finally {
+        analyzeBtn.disabled = false;
+        loading.style.display = 'none';
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,1230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Scan Analytics Dashboard — AI Number Plate Scanner</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --panel: #1e293b;
+      --panel-2: #0f172a;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+    }
+    .container { max-width: 1240px; margin: 0 auto; }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .topbar h1 { margin: 0; font-size: 1.5rem; }
+    .topbar .meta { color: var(--muted); font-size: 0.88rem; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    button, a.btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      padding: 9px 14px;
+      border-radius: 9px;
+      font-size: 0.9rem;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    button.secondary, a.btn.secondary { background: var(--panel); border: 1px solid var(--border); }
+    button.success { background: var(--ok); }
+    button.danger { background: var(--err); }
+
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .kpi {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .kpi .label { color: var(--muted); font-size: 0.82rem; }
+    .kpi .val { font-size: 1.6rem; font-weight: 700; margin-top: 4px; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .card h2 { margin: 0 0 12px; font-size: 1rem; color: #e2e8f0; }
+
+    .bar-row { margin-bottom: 9px; }
+    .bar-head { display: flex; justify-content: space-between; font-size: 0.84rem; margin-bottom: 3px; }
+    .bar-track { height: 8px; background: var(--panel-2); border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; background: var(--accent); border-radius: 999px; }
+
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    input, select {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 12px;
+      font-size: 0.9rem;
+    }
+    input { flex: 1; min-width: 220px; }
+
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: middle;
+    }
+    th { color: var(--muted); font-weight: 600; background: var(--panel-2); }
+    tr.row-click { cursor: pointer; }
+    tr.row-click:hover { background: rgba(59, 130, 246, 0.08); }
+
+    .pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 600;
+    }
+    .pill.ok { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+    .pill.err { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+    .pill.warn { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.78);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      max-width: 920px;
+      width: 100%;
+      max-height: 90vh;
+      overflow: auto;
+      padding: 20px;
+    }
+    .reset-modal { max-width: 420px; }
+    .reset-field { width: 100%; margin: 12px 0 10px; }
+    .reset-err { color: #fca5a5; font-size: 0.85rem; min-height: 20px; margin-bottom: 10px; }
+    .modal-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .edit-box {
+      background: var(--panel-2);
+      border: 1px solid var(--accent);
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 14px;
+      display: none;
+    }
+    .edit-box.open { display: block; }
+    .edit-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .edit-grid label {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .edit-status {
+      font-size: 0.85rem;
+      min-height: 20px;
+      margin-bottom: 8px;
+      color: #fca5a5;
+    }
+    .hero-plate {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .hero-plate .plate-num {
+      font-size: 1.5rem;
+      font-weight: 800;
+      letter-spacing: 1.5px;
+    }
+    .info-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .info-item {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .info-item .k { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .info-item .v { margin-top: 4px; font-size: 0.92rem; font-weight: 600; word-break: break-word; }
+    .section-box {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+    }
+    .section-box h3 { margin: 0 0 8px; font-size: 0.9rem; color: #e2e8f0; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 0.82rem;
+    }
+    .offense-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px 12px;
+      margin-top: 8px;
+    }
+    .offense-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 0.88rem;
+      font-weight: 600;
+    }
+    .legal-doc {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px 12px;
+      margin-bottom: 8px;
+    }
+    .legal-doc a { color: #93c5fd; font-weight: 600; text-decoration: none; }
+    .legal-doc a:hover { text-decoration: underline; }
+    .legal-meta { font-size: 0.76rem; color: var(--muted); margin-top: 3px; }
+    .legal-hl { font-size: 0.84rem; color: #cbd5e1; margin-top: 5px; }
+    .thumbs {
+      display: grid;
+      grid-template-columns: minmax(240px, 1fr);
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .thumb {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      cursor: zoom-in;
+    }
+    .thumb .lbl {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+    .thumb img {
+      width: 100%;
+      max-height: 280px;
+      object-fit: contain;
+      background: #020617;
+      border-radius: 8px;
+      display: block;
+    }
+    details.raw-json { margin-top: 8px; }
+    details.raw-json summary {
+      cursor: pointer;
+      color: var(--muted);
+      font-size: 0.85rem;
+      user-select: none;
+    }
+    pre {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      overflow: auto;
+      font-size: 0.8rem;
+      color: #cbd5e1;
+      margin-top: 8px;
+    }
+
+    /* Zoom Lightbox */
+    .zoom-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.92);
+      display: none;
+      flex-direction: column;
+      z-index: 80;
+      padding: 18px;
+    }
+    .zoom-backdrop.open { display: flex; }
+    .zoom-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .zoom-stage {
+      flex: 1;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #020617;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      cursor: grab;
+      user-select: none;
+    }
+    .zoom-stage.dragging { cursor: grabbing; }
+    .zoom-stage img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      transform-origin: center center;
+      transition: transform 0.08s ease-out;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <div>
+        <h1>Submissions &amp; Scan Analytics</h1>
+        <div class="meta" id="syncMeta">Loading data/data.json...</div>
+      </div>
+      <div class="actions">
+        <a class="btn secondary" href="/">Scanner UI</a>
+        <button class="secondary" id="refreshBtn">Refresh</button>
+        <button class="success" id="exportCsvBtn">Export CSV</button>
+        <button class="secondary" id="exportJsonBtn">Export JSON</button>
+        <button class="danger" id="resetDataBtn">Reset Data</button>
+      </div>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi"><div class="label">Total Scans</div><div class="val" id="kpiTotal">0</div></div>
+      <div class="kpi"><div class="label">Successful</div><div class="val" id="kpiOk">0</div></div>
+      <div class="kpi"><div class="label">Errors</div><div class="val" id="kpiErr">0</div></div>
+      <div class="kpi"><div class="label">B/8 Ambiguous</div><div class="val" id="kpiAmb">0</div></div>
+      <div class="kpi"><div class="label">AI Box 2D Rate</div><div class="val" id="kpiBox">0%</div></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>Top Indian State Codes</h2>
+        <div id="stateBars"></div>
+      </div>
+      <div class="card">
+        <h2>Crop / Detection Methods</h2>
+        <div id="methodBars"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Submission History</h2>
+      <div class="filters">
+        <input id="searchInput" type="search" placeholder="Search plate, other plates, filename, scan_id, or token...">
+        <select id="statusFilter">
+          <option value="all">All Statuses</option>
+          <option value="ok">OK only</option>
+          <option value="error">Errors only</option>
+        </select>
+        <select id="ambFilter">
+          <option value="all">All B/8 Cases</option>
+          <option value="amb">B/8 variants present</option>
+          <option value="clean">Single reading</option>
+        </select>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Time (UTC)</th>
+              <th>Scan ID</th>
+              <th>File</th>
+              <th>Plate</th>
+              <th>B/8 Matches</th>
+              <th>Crop Method</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="scansBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="modalBackdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="modalTitle" style="margin:0;">Scan Summary</h2>
+        <div class="actions">
+          <button class="secondary" id="editScanBtn">Edit</button>
+          <button class="secondary" id="closeModalBtn">Close</button>
+        </div>
+      </div>
+      <div class="edit-box" id="editBox">
+        <div class="edit-grid">
+          <label>
+            Number Plate
+            <input type="text" id="editPlateInput" class="mono" placeholder="GJ-18-DB-4969">
+          </label>
+          <label>
+            Status
+            <select id="editStatusSelect">
+              <option value="ok">OK</option>
+              <option value="error">ERROR</option>
+            </select>
+          </label>
+          <label>
+            Notes
+            <input type="text" id="editNotesInput" placeholder="Optional reviewer note">
+          </label>
+        </div>
+        <div class="edit-status" id="editStatusMsg"></div>
+        <div class="actions" style="justify-content:flex-end;">
+          <button class="secondary" id="cancelEditBtn">Cancel</button>
+          <button class="success" id="saveEditBtn">Save Changes</button>
+        </div>
+      </div>
+      <div id="modalInfo"></div>
+      <div class="thumbs" id="modalThumbs"></div>
+
+      <div class="section-box" id="auditBox">
+        <h3>AI Illegal Activity Triage</h3>
+        <div class="actions" style="margin-bottom:10px;">
+          <button id="runAuditBtn">AI Detect Illegal Activity</button>
+          <span class="mono" style="font-size:0.78rem;color:var(--muted);">Flagged for review; not a legal finding</span>
+        </div>
+        <div id="auditResults" style="font-size:0.86rem;color:var(--muted);">
+          Run AI triage to inspect visible offenses and auto-populate Indian Kanoon references.
+        </div>
+      </div>
+
+      <div class="section-box" id="sectionsBox">
+        <h3>Applicable Indian Sections / Provisions</h3>
+        <div class="chips" id="modalSections">
+          <span style="color:var(--muted);font-size:0.85rem;">No statutory provisions mapped yet.</span>
+        </div>
+      </div>
+
+      <div class="section-box" id="legalBox">
+        <h3>Media Legality Check (Indian Kanoon)</h3>
+        <div class="edit-grid">
+          <label>
+            Observed Media Issue
+            <select id="legalTagSelect">
+              <option value="">Select offense tag...</option>
+              <option value="plate_tampering">Number plate tampering / HSRP</option>
+              <option value="tinted_glass">Tinted glass / black film</option>
+              <option value="modified_exhaust">Modified exhaust / noise</option>
+              <option value="unauthorized_beacon">Unauthorized beacon / siren</option>
+              <option value="rash_driving">Rash / negligent driving</option>
+              <option value="hit_and_run">Hit and run</option>
+              <option value="signal_violation">Signal violation</option>
+              <option value="overspeeding">Overspeeding</option>
+              <option value="wrong_way">Wrong-way driving</option>
+              <option value="illegal_parking">Illegal parking</option>
+              <option value="no_helmet">No helmet</option>
+              <option value="triple_riding">Triple riding / excess carriage</option>
+            </select>
+          </label>
+          <label>
+            Media Context / Keywords
+            <input type="text" id="legalNotesInput" placeholder="e.g. flashing red beacon on private car">
+          </label>
+        </div>
+        <div class="actions" style="margin-bottom:10px;">
+          <button id="runLegalCheckBtn">Search Precedents</button>
+          <span class="mono" style="font-size:0.78rem;color:var(--muted);">Powered by Indian Kanoon</span>
+        </div>
+        <div id="legalResults" style="font-size:0.86rem;color:var(--muted);">
+          Select an issue or enter media context to check relevant Indian case law and provisions.
+        </div>
+      </div>
+
+      <details class="raw-json">
+        <summary>View Raw JSON</summary>
+        <pre id="modalJson"></pre>
+      </details>
+    </div>
+  </div>
+
+  <div class="zoom-backdrop" id="zoomBackdrop">
+    <div class="zoom-bar">
+      <div class="mono" id="zoomLabel" style="font-size:0.95rem;">Original Image (100%)</div>
+      <div class="actions">
+        <button class="secondary" id="zoomOutBtn">-</button>
+        <button class="secondary" id="zoomResetBtn">100%</button>
+        <button class="secondary" id="zoomInBtn">+</button>
+        <button class="secondary" id="closeZoomBtn">Close</button>
+      </div>
+    </div>
+    <div class="zoom-stage" id="zoomStage">
+      <img id="zoomImg" alt="Zoomed original upload">
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="resetModalBackdrop">
+    <div class="modal reset-modal">
+      <div class="modal-head">
+        <h2 style="margin:0;">Reset Scan Data</h2>
+        <button class="secondary" id="cancelResetBtn">Cancel</button>
+      </div>
+      <div style="color:var(--muted);font-size:0.88rem;">
+        This clears <span class="mono">data/data.json</span> (after saving a backup) and deletes saved scan folders. Enter the password to confirm.
+      </div>
+      <input class="reset-field" type="password" id="resetPasswordInput" placeholder="Enter password" autocomplete="current-password">
+      <div class="reset-err" id="resetErrorMsg"></div>
+      <div class="actions" style="justify-content:flex-end;">
+        <button class="secondary" id="cancelResetBtn2">Cancel</button>
+        <button class="danger" id="confirmResetBtn">Confirm Reset</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let allScans = [];
+    let filteredScans = [];
+    let activeModalScan = null;
+
+    let zoomScale = 1;
+    let zoomX = 0;
+    let zoomY = 0;
+    let isDragging = false;
+    let dragStartX = 0;
+    let dragStartY = 0;
+
+    const els = {
+      syncMeta: document.getElementById('syncMeta'),
+      kpiTotal: document.getElementById('kpiTotal'),
+      kpiOk: document.getElementById('kpiOk'),
+      kpiErr: document.getElementById('kpiErr'),
+      kpiAmb: document.getElementById('kpiAmb'),
+      kpiBox: document.getElementById('kpiBox'),
+      stateBars: document.getElementById('stateBars'),
+      methodBars: document.getElementById('methodBars'),
+      searchInput: document.getElementById('searchInput'),
+      statusFilter: document.getElementById('statusFilter'),
+      ambFilter: document.getElementById('ambFilter'),
+      scansBody: document.getElementById('scansBody'),
+      modalBackdrop: document.getElementById('modalBackdrop'),
+      modalTitle: document.getElementById('modalTitle'),
+      modalInfo: document.getElementById('modalInfo'),
+      modalThumbs: document.getElementById('modalThumbs'),
+      modalSections: document.getElementById('modalSections'),
+      modalJson: document.getElementById('modalJson'),
+      editBtn: document.getElementById('editScanBtn'),
+      editBox: document.getElementById('editBox'),
+      editPlate: document.getElementById('editPlateInput'),
+      editStatus: document.getElementById('editStatusSelect'),
+      editNotes: document.getElementById('editNotesInput'),
+      editMsg: document.getElementById('editStatusMsg'),
+      cancelEditBtn: document.getElementById('cancelEditBtn'),
+      saveEditBtn: document.getElementById('saveEditBtn'),
+      runAuditBtn: document.getElementById('runAuditBtn'),
+      auditResults: document.getElementById('auditResults'),
+      legalTagSelect: document.getElementById('legalTagSelect'),
+      legalNotesInput: document.getElementById('legalNotesInput'),
+      runLegalCheckBtn: document.getElementById('runLegalCheckBtn'),
+      legalResults: document.getElementById('legalResults'),
+      zoomBackdrop: document.getElementById('zoomBackdrop'),
+      zoomStage: document.getElementById('zoomStage'),
+      zoomImg: document.getElementById('zoomImg'),
+      zoomLabel: document.getElementById('zoomLabel'),
+      resetModalBackdrop: document.getElementById('resetModalBackdrop'),
+      resetPasswordInput: document.getElementById('resetPasswordInput'),
+      resetErrorMsg: document.getElementById('resetErrorMsg'),
+      confirmResetBtn: document.getElementById('confirmResetBtn'),
+    };
+
+    function escapeHtml(val) {
+      return String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function getStateCode(plate) {
+      const m = (plate || '').toUpperCase().match(/^([A-Z]{2})-/);
+      return m ? m[1] : 'OTHER';
+    }
+
+    function hasB8Variants(scan) {
+      const matches = scan.best_matches || [];
+      return matches.some(m => m.reason === 'B/8 confusion match');
+    }
+
+    function renderBars(target, countsMap) {
+      const entries = Object.entries(countsMap).sort((a, b) => b[1] - a[1]).slice(0, 6);
+      if (!entries.length) {
+        target.innerHTML = '<div style="color:var(--muted);font-size:0.85rem;">No data yet</div>';
+        return;
+      }
+      const max = entries[0][1];
+      target.innerHTML = entries.map(([label, count]) => {
+        const pct = Math.max(4, Math.round((count / max) * 100));
+        return `
+          <div class="bar-row">
+            <div class="bar-head"><span class="mono">${escapeHtml(label)}</span><span>${count}</span></div>
+            <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function updateAnalytics(scans) {
+      const total = scans.length;
+      const ok = scans.filter(s => s.status === 'ok').length;
+      const err = scans.filter(s => s.status !== 'ok').length;
+      const amb = scans.filter(hasB8Variants).length;
+      const boxCount = scans.filter(s => s.crop_method === 'ai_box_2d').length;
+
+      els.kpiTotal.textContent = total;
+      els.kpiOk.textContent = ok;
+      els.kpiErr.textContent = err;
+      els.kpiAmb.textContent = amb;
+      els.kpiBox.textContent = total ? `${Math.round((boxCount / total) * 100)}%` : '0%';
+
+      const stateCounts = {};
+      const methodCounts = {};
+      for (const s of scans) {
+        if (s.status === 'ok') {
+          const st = getStateCode(s.result || s.best_match);
+          stateCounts[st] = (stateCounts[st] || 0) + 1;
+        }
+        const m = s.crop_method || 'none';
+        methodCounts[m] = (methodCounts[m] || 0) + 1;
+      }
+      renderBars(els.stateBars, stateCounts);
+      renderBars(els.methodBars, methodCounts);
+    }
+
+    function applyFilters() {
+      const q = (els.searchInput.value || '').trim().toLowerCase();
+      const st = els.statusFilter.value;
+      const amb = els.ambFilter.value;
+
+      filteredScans = allScans.filter(s => {
+        if (st !== 'all' && s.status !== st) return false;
+        const isAmb = hasB8Variants(s);
+        if (amb === 'amb' && !isAmb) return false;
+        if (amb === 'clean' && isAmb) return false;
+        if (!q) return true;
+        const hay = [
+          s.scan_id,
+          s.filename,
+          s.result,
+          s.best_match,
+          s.crop_method,
+          s.notes,
+          s.media_audit?.scene_summary,
+          ...(s.other_plates || []),
+          ...(s.applicable_sections || []),
+          ...(s.pipeline?.alphanumerics_found || []),
+        ].join(' ').toLowerCase();
+        return hay.includes(q);
+      });
+
+      renderTable(filteredScans);
+    }
+
+    function renderTable(scans) {
+      if (!scans.length) {
+        els.scansBody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);text-align:center;">No matching scans</td></tr>';
+        return;
+      }
+      els.scansBody.innerHTML = scans.map((s, idx) => {
+        const ts = (s.timestamp || '').replace('T', ' ').slice(0, 19);
+        const plate = s.best_match || s.result || '—';
+        const alts = (s.best_matches || []).filter(m => m.reason === 'B/8 confusion match').map(m => m.plate);
+        const statusPill = s.status === 'ok'
+          ? '<span class="pill ok">OK</span>'
+          : '<span class="pill err">ERR</span>';
+        const editBadge = s.manual_edit ? ' <span class="pill warn">edited</span>' : '';
+        const sev = s.media_audit?.severity;
+        const sevBadge = sev && sev !== 'none'
+          ? ` <span class="pill ${sev === 'high' ? 'err' : 'warn'}">${escapeHtml(sev)}</span>`
+          : '';
+        return `
+          <tr class="row-click" data-idx="${idx}">
+            <td class="mono">${escapeHtml(ts || '—')}</td>
+            <td class="mono">${escapeHtml(s.scan_id || '—')}</td>
+            <td>${escapeHtml(s.filename || '—')}</td>
+            <td class="mono"><strong>${escapeHtml(plate)}</strong>${editBadge}${sevBadge}</td>
+            <td class="mono">${alts.length ? `<span class="pill warn">${alts.length} alt</span>` : '—'}</td>
+            <td class="mono">${escapeHtml(s.crop_method || 'none')}</td>
+            <td>${statusPill}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderSections(sections) {
+      const list = Array.isArray(sections) ? sections.filter(Boolean) : [];
+      els.modalSections.innerHTML = list.length
+        ? list.map(sec => `<span class="chip mono">${escapeHtml(sec)}</span>`).join('')
+        : '<span style="color:var(--muted);font-size:0.85rem;">No statutory provisions mapped yet.</span>';
+    }
+
+    function renderAuditResults(audit) {
+      if (!audit || typeof audit !== 'object') {
+        els.auditResults.innerHTML = 'Run AI triage to inspect visible offenses and auto-populate Indian Kanoon references.';
+        return;
+      }
+      if (audit.error) {
+        els.auditResults.innerHTML = `<div style="color:#fca5a5;">${escapeHtml(audit.error)}</div>`;
+        return;
+      }
+      const sev = (audit.severity || 'none').toLowerCase();
+      const sevClass = sev === 'high' ? 'err' : (sev === 'medium' || sev === 'low' ? 'warn' : 'ok');
+      const offenses = Array.isArray(audit.suspected_offenses) ? audit.suspected_offenses : [];
+
+      els.auditResults.innerHTML = `
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+          <span class="pill ${sevClass}">Severity: ${escapeHtml(sev.toUpperCase())}</span>
+          ${audit.plate_candidate ? `<span class="chip mono">Plate cue: ${escapeHtml(audit.plate_candidate)}</span>` : ''}
+        </div>
+        <div style="color:#e2e8f0;margin-bottom:8px;">${escapeHtml(audit.scene_summary || 'No summary returned.')}</div>
+        ${offenses.length ? offenses.map(o => {
+          const pct = typeof o.confidence === 'number'
+            ? `${Math.round(o.confidence <= 1 ? o.confidence * 100 : o.confidence)}%`
+            : '';
+          return `
+            <div class="offense-card">
+              <div class="offense-top">
+                <span>${escapeHtml(o.label || o.tag || 'Suspected offense')} <span class="mono" style="color:var(--muted);">(${escapeHtml(o.tag || '')})</span></span>
+                ${pct ? `<span class="pill warn">${escapeHtml(pct)}</span>` : ''}
+              </div>
+              ${o.evidence ? `<div class="legal-hl">${escapeHtml(o.evidence)}</div>` : ''}
+            </div>
+          `;
+        }).join('') : '<div style="color:var(--muted);">No suspected violations flagged in the visible frame.</div>'}
+      `;
+    }
+
+    function renderLegalResults(legalCheck) {
+      if (!legalCheck || typeof legalCheck !== 'object') {
+        els.legalResults.innerHTML = 'Select an issue or enter media context to check relevant Indian case law and provisions.';
+        return;
+      }
+      if (legalCheck.error) {
+        els.legalResults.innerHTML = `<div style="color:#fca5a5;">${escapeHtml(legalCheck.error)}</div>`;
+        return;
+      }
+      const docs = Array.isArray(legalCheck.docs) ? legalCheck.docs : [];
+      if (!docs.length) {
+        els.legalResults.innerHTML = `<div class="mono" style="font-size:0.78rem;margin-bottom:6px;">Query: ${escapeHtml(legalCheck.query || '')}</div><div>No matching precedents returned.</div>`;
+        return;
+      }
+      els.legalResults.innerHTML = `
+        <div class="mono" style="font-size:0.78rem;margin-bottom:8px;">
+          Query: ${escapeHtml(legalCheck.query || '')} ${legalCheck.found ? `• Matches: ${escapeHtml(legalCheck.found)}` : ''}
+        </div>
+        ${docs.map(d => `
+          <div class="legal-doc">
+            ${d.url
+              ? `<a href="${escapeHtml(d.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(d.title || `Document ${d.tid}`)}</a>`
+              : `<strong>${escapeHtml(d.title || 'Document')}</strong>`}
+            <div class="legal-meta">${escapeHtml([d.docsource, d.publishdate].filter(Boolean).join(' • '))}</div>
+            ${d.headline ? `<div class="legal-hl">${escapeHtml(d.headline)}</div>` : ''}
+          </div>
+        `).join('')}
+      `;
+    }
+
+    function setEditBoxOpen(open) {
+      els.editBox.classList.toggle('open', open);
+      els.editMsg.textContent = '';
+      if (open && activeModalScan) {
+        els.editPlate.value = activeModalScan.best_match || activeModalScan.result || '';
+        els.editStatus.value = activeModalScan.status === 'error' ? 'error' : 'ok';
+        els.editNotes.value = activeModalScan.notes || '';
+        setTimeout(() => els.editPlate.focus(), 50);
+      }
+    }
+
+    function getOriginalUrl(scan) {
+      if (scan.image_url) return scan.image_url;
+      const orig = scan.files?.original;
+      if (orig && scan.scan_id) {
+        return `/data/scans/${encodeURIComponent(scan.scan_id)}/${encodeURIComponent(orig.split('/').pop())}`;
+      }
+      return '';
+    }
+
+    function applyZoomTransform() {
+      els.zoomImg.style.transform = `translate(${zoomX}px, ${zoomY}px) scale(${zoomScale})`;
+      els.zoomLabel.textContent = `Original Image (${Math.round(zoomScale * 100)}%)`;
+    }
+
+    function openZoom(url, title) {
+      if (!url) return;
+      zoomScale = 1;
+      zoomX = 0;
+      zoomY = 0;
+      els.zoomImg.src = url;
+      els.zoomLabel.textContent = `${title || 'Original Image'} (100%)`;
+      applyZoomTransform();
+      els.zoomBackdrop.classList.add('open');
+    }
+
+    function setZoom(nextScale) {
+      zoomScale = Math.max(1, Math.min(6, Number(nextScale.toFixed(2))));
+      if (zoomScale === 1) {
+        zoomX = 0;
+        zoomY = 0;
+      }
+      applyZoomTransform();
+    }
+
+    function openModal(scan) {
+      activeModalScan = scan;
+      setEditBoxOpen(false);
+      els.legalTagSelect.value = '';
+      els.legalNotesInput.value = scan.media_audit?.scene_summary || scan.notes || '';
+      renderAuditResults(scan.media_audit);
+      renderSections(scan.applicable_sections);
+      renderLegalResults(scan.legal_check);
+
+      const plate = scan.best_match || scan.result || (scan.status === 'ok' ? '—' : 'Scan Failed');
+      const statusPill = scan.status === 'ok'
+        ? '<span class="pill ok">OK</span>'
+        : '<span class="pill err">ERROR</span>';
+      const verifiedText = scan.crop_verified ? 'Verified' : 'Fallback';
+      const boxText = Array.isArray(scan.ai_box_2d)
+        ? `[${scan.ai_box_2d.map(n => Math.round(n)).join(', ')}]`
+        : 'Not detected';
+      const tokens = scan.pipeline?.alphanumerics_found || [];
+      const matches = scan.best_matches || [];
+      const otherPlates = scan.other_plates || [];
+      const origUrl = getOriginalUrl(scan);
+
+      els.modalTitle.textContent = `Scan ${scan.scan_id || ''}`;
+      els.modalInfo.innerHTML = `
+        <div class="hero-plate">
+          <div>
+            <div style="font-size:0.78rem;color:var(--muted);">Detected Number Plate</div>
+            <div class="plate-num mono">${escapeHtml(plate)}</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            ${statusPill}
+            <span class="chip mono">State: ${escapeHtml(getStateCode(plate))}</span>
+            <span class="chip mono">${escapeHtml(verifiedText)}</span>
+            ${scan.manual_edit ? '<span class="pill warn">Edited</span>' : ''}
+          </div>
+        </div>
+
+        <div class="info-grid">
+          <div class="info-item">
+            <div class="k">Timestamp (UTC)</div>
+            <div class="v mono">${escapeHtml((scan.timestamp || '—').replace('T', ' ').slice(0, 19))}</div>
+          </div>
+          <div class="info-item">
+            <div class="k">Uploaded File</div>
+            <div class="v">${escapeHtml(scan.filename || '—')}</div>
+          </div>
+          <div class="info-item">
+            <div class="k">AI Model</div>
+            <div class="v mono">${escapeHtml(scan.model || '—')}</div>
+          </div>
+          <div class="info-item">
+            <div class="k">Crop Stage</div>
+            <div class="v mono">${escapeHtml(scan.crop_stage || scan.crop_method || 'none')}</div>
+          </div>
+          <div class="info-item">
+            <div class="k">AI Box 2D</div>
+            <div class="v mono">${escapeHtml(boxText)}</div>
+          </div>
+          <div class="info-item">
+            <div class="k">Raw Reading</div>
+            <div class="v mono">${escapeHtml(scan.raw_result || scan.error || '—')}</div>
+          </div>
+        </div>
+
+        ${scan.notes ? `
+          <div class="section-box">
+            <h3>Reviewer Notes</h3>
+            <div style="font-size:0.9rem;">${escapeHtml(scan.notes)}</div>
+          </div>
+        ` : ''}
+
+        ${scan.error ? `
+          <div class="section-box" style="border-color:rgba(239,68,68,0.5);">
+            <h3>Error Details</h3>
+            <div style="color:#fca5a5;font-size:0.9rem;">${escapeHtml(scan.error)}</div>
+          </div>
+        ` : ''}
+
+        <div class="section-box">
+          <h3>Candidate &amp; B/8 Variants</h3>
+          <div class="chips">
+            ${matches.length
+              ? matches.map(m => `<span class="chip mono"><strong>${escapeHtml(m.plate)}</strong> · ${escapeHtml(m.reason || 'match')}</span>`).join('')
+              : '<span style="color:var(--muted);font-size:0.85rem;">No alternate readings recorded.</span>'}
+          </div>
+        </div>
+
+        <div class="section-box">
+          <h3>Other Plates Detected</h3>
+          <div class="chips">
+            ${otherPlates.length
+              ? otherPlates.map(p => `<span class="chip mono">${escapeHtml(p)}</span>`).join('')
+              : '<span style="color:var(--muted);font-size:0.85rem;">No secondary plates recorded.</span>'}
+          </div>
+        </div>
+
+        <div class="section-box">
+          <h3>Detected Alphanumeric Tokens</h3>
+          <div class="chips">
+            ${tokens.length
+              ? tokens.map(t => `<span class="chip mono">${escapeHtml(t)}</span>`).join('')
+              : '<span style="color:var(--muted);font-size:0.85rem;">No tokens extracted.</span>'}
+          </div>
+        </div>
+      `;
+
+      if (origUrl) {
+        els.modalThumbs.innerHTML = `
+          <div class="thumb" id="origThumb" data-url="${escapeHtml(origUrl)}">
+            <div class="lbl"><span>original (uploaded image)</span><span>Click to zoom</span></div>
+            <img src="${escapeHtml(origUrl)}" alt="Uploaded image" onerror="this.closest('.thumb').style.display='none'">
+          </div>
+        `;
+      } else {
+        els.modalThumbs.innerHTML = '<div style="color:var(--muted);">No uploaded image saved for this scan.</div>';
+      }
+
+      const detailsEl = els.modalBackdrop.querySelector('details.raw-json');
+      if (detailsEl) detailsEl.open = false;
+      els.modalJson.textContent = JSON.stringify(scan, null, 2);
+      els.modalBackdrop.classList.add('open');
+    }
+
+    async function loadDashboard() {
+      els.syncMeta.textContent = 'Syncing...';
+      try {
+        const res = await fetch('/api/scans');
+        const data = await res.json();
+        allScans = Array.isArray(data.scans) ? data.scans : [];
+        els.syncMeta.textContent = `Updated: ${data.updated_at || 'never'} • ${allScans.length} records`;
+        updateAnalytics(allScans);
+        applyFilters();
+      } catch (err) {
+        els.syncMeta.textContent = `Failed to load scans: ${err.message}`;
+      }
+    }
+
+    function openResetModal() {
+      els.resetErrorMsg.textContent = '';
+      els.resetPasswordInput.value = '';
+      els.resetModalBackdrop.classList.add('open');
+      setTimeout(() => els.resetPasswordInput.focus(), 50);
+    }
+
+    function closeResetModal() {
+      els.resetModalBackdrop.classList.remove('open');
+      els.resetErrorMsg.textContent = '';
+      els.resetPasswordInput.value = '';
+    }
+
+    function downloadFile(filename, content, mime) {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    document.getElementById('refreshBtn').addEventListener('click', loadDashboard);
+    els.searchInput.addEventListener('input', applyFilters);
+    els.statusFilter.addEventListener('change', applyFilters);
+    els.ambFilter.addEventListener('change', applyFilters);
+
+    els.scansBody.addEventListener('click', (e) => {
+      const tr = e.target.closest('tr.row-click');
+      if (!tr) return;
+      const scan = filteredScans[Number(tr.dataset.idx)];
+      if (scan) openModal(scan);
+    });
+
+    els.modalThumbs.addEventListener('click', (e) => {
+      const thumb = e.target.closest('.thumb');
+      if (!thumb?.dataset.url) return;
+      openZoom(thumb.dataset.url, activeModalScan?.filename || 'Original Image');
+    });
+
+    document.getElementById('zoomInBtn').addEventListener('click', () => setZoom(zoomScale + 0.5));
+    document.getElementById('zoomOutBtn').addEventListener('click', () => setZoom(zoomScale - 0.5));
+    document.getElementById('zoomResetBtn').addEventListener('click', () => setZoom(1));
+    document.getElementById('closeZoomBtn').addEventListener('click', () => els.zoomBackdrop.classList.remove('open'));
+
+    els.zoomStage.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      setZoom(zoomScale + (e.deltaY < 0 ? 0.35 : -0.35));
+    }, { passive: false });
+
+    els.zoomStage.addEventListener('mousedown', (e) => {
+      if (zoomScale <= 1) return;
+      isDragging = true;
+      dragStartX = e.clientX - zoomX;
+      dragStartY = e.clientY - zoomY;
+      els.zoomStage.classList.add('dragging');
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!isDragging) return;
+      zoomX = e.clientX - dragStartX;
+      zoomY = e.clientY - dragStartY;
+      applyZoomTransform();
+    });
+
+    window.addEventListener('mouseup', () => {
+      isDragging = false;
+      els.zoomStage.classList.remove('dragging');
+    });
+
+    els.runAuditBtn.addEventListener('click', async () => {
+      if (!activeModalScan?.scan_id) return;
+      els.runAuditBtn.disabled = true;
+      els.auditResults.textContent = 'Running AI illegal-activity triage...';
+
+      try {
+        const res = await fetch(`/api/scans/${encodeURIComponent(activeModalScan.scan_id)}/audit-media`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ include_legal: true }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          renderAuditResults({ error: data.error || `Audit failed (${res.status})` });
+          return;
+        }
+        const audit = data.media_audit || data;
+        activeModalScan.media_audit = audit;
+        if (Array.isArray(data.applicable_sections)) {
+          activeModalScan.applicable_sections = data.applicable_sections;
+          renderSections(data.applicable_sections);
+        }
+        if (data.legal_check) {
+          activeModalScan.legal_check = data.legal_check;
+          renderLegalResults(data.legal_check);
+        }
+        const firstTag = audit.suspected_offenses?.[0]?.tag;
+        if (firstTag && els.legalTagSelect.querySelector(`option[value="${firstTag}"]`)) {
+          els.legalTagSelect.value = firstTag;
+        }
+        if (audit.scene_summary) {
+          els.legalNotesInput.value = audit.scene_summary;
+        }
+        renderAuditResults(audit);
+        els.modalJson.textContent = JSON.stringify(activeModalScan, null, 2);
+        await loadDashboard();
+      } catch (err) {
+        renderAuditResults({ error: `Request failed: ${err.message}` });
+      } finally {
+        els.runAuditBtn.disabled = false;
+      }
+    });
+
+    els.runLegalCheckBtn.addEventListener('click', async () => {
+      if (!activeModalScan) return;
+      const offenseTags = els.legalTagSelect.value ? [els.legalTagSelect.value] : [];
+      const mediaNotes = (els.legalNotesInput.value || '').trim();
+      const plate = activeModalScan.best_match || activeModalScan.result || '';
+
+      els.runLegalCheckBtn.disabled = true;
+      els.legalResults.textContent = 'Searching Indian Kanoon precedents...';
+
+      try {
+        const res = await fetch('/api/legal-check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            scan_id: activeModalScan.scan_id,
+            plate,
+            media_notes: mediaNotes,
+            offense_tags: offenseTags,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          renderLegalResults({ error: data.error || `Legal check failed (${res.status})` });
+          return;
+        }
+        activeModalScan.legal_check = data;
+        renderLegalResults(data);
+        els.modalJson.textContent = JSON.stringify(activeModalScan, null, 2);
+      } catch (err) {
+        renderLegalResults({ error: `Request failed: ${err.message}` });
+      } finally {
+        els.runLegalCheckBtn.disabled = false;
+      }
+    });
+
+    els.editBtn.addEventListener('click', () => {
+      setEditBoxOpen(!els.editBox.classList.contains('open'));
+    });
+    els.cancelEditBtn.addEventListener('click', () => setEditBoxOpen(false));
+
+    els.saveEditBtn.addEventListener('click', async () => {
+      if (!activeModalScan?.scan_id) return;
+      els.saveEditBtn.disabled = true;
+      els.editMsg.textContent = '';
+      try {
+        const res = await fetch(`/api/scans/${encodeURIComponent(activeModalScan.scan_id)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            plate: els.editPlate.value,
+            status: els.editStatus.value,
+            notes: els.editNotes.value,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          els.editMsg.textContent = data.error || `Save failed (${res.status})`;
+          return;
+        }
+        await loadDashboard();
+        const updated = allScans.find(s => s.scan_id === activeModalScan.scan_id) || data.scan;
+        setEditBoxOpen(false);
+        if (updated) openModal(updated);
+      } catch (err) {
+        els.editMsg.textContent = `Request failed: ${err.message}`;
+      } finally {
+        els.saveEditBtn.disabled = false;
+      }
+    });
+
+    document.getElementById('closeModalBtn').addEventListener('click', () => {
+      els.modalBackdrop.classList.remove('open');
+    });
+    els.modalBackdrop.addEventListener('click', (e) => {
+      if (e.target === els.modalBackdrop) els.modalBackdrop.classList.remove('open');
+    });
+
+    document.getElementById('resetDataBtn').addEventListener('click', openResetModal);
+    document.getElementById('cancelResetBtn').addEventListener('click', closeResetModal);
+    document.getElementById('cancelResetBtn2').addEventListener('click', closeResetModal);
+    els.resetModalBackdrop.addEventListener('click', (e) => {
+      if (e.target === els.resetModalBackdrop) closeResetModal();
+    });
+
+    els.confirmResetBtn.addEventListener('click', async () => {
+      const password = els.resetPasswordInput.value;
+      if (!password) {
+        els.resetErrorMsg.textContent = 'Password is required.';
+        return;
+      }
+
+      els.confirmResetBtn.disabled = true;
+      els.resetErrorMsg.textContent = '';
+
+      try {
+        const res = await fetch('/api/reset-data', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          els.resetErrorMsg.textContent = data.error || `Reset failed (${res.status})`;
+          return;
+        }
+        closeResetModal();
+        await loadDashboard();
+        els.syncMeta.textContent = `Data reset${data.backup_file ? ` (backup: ${data.backup_file})` : ''} • 0 records`;
+      } catch (err) {
+        els.resetErrorMsg.textContent = `Request failed: ${err.message}`;
+      } finally {
+        els.confirmResetBtn.disabled = false;
+      }
+    });
+
+    els.resetPasswordInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') els.confirmResetBtn.click();
+    });
+
+    document.getElementById('exportJsonBtn').addEventListener('click', () => {
+      downloadFile('scans_export.json', JSON.stringify(filteredScans, null, 2), 'application/json');
+    });
+
+    document.getElementById('exportCsvBtn').addEventListener('click', () => {
+      const headers = ['scan_id', 'timestamp', 'filename', 'status', 'result', 'crop_method', 'crop_verified', 'manual_edit', 'notes'];
+      const rows = filteredScans.map(s => headers.map(h => JSON.stringify(s[h] ?? '')).join(','));
+      downloadFile('scans_export.csv', [headers.join(','), ...rows].join('\n'), 'text/csv');
+    });
+
+    loadDashboard();
+  </script>
+</body>
+</html>

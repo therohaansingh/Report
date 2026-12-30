@@ -1,0 +1,7 @@
+.env
+__pycache__/
+*.pyc
+data/data.json
+data/kanoon_cache.json
+data/scans/
+data/data.backup_*.json
